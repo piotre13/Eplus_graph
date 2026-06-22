@@ -4,6 +4,12 @@ Interactive graph viewer for **EnergyPlus IDF** files. Every node is an
 EnergyPlus object; edges are the connections between them. Click a node to
 inspect its raw text, parsed fields, and what it links to.
 
+![IDF Graph — interactive view of an EnergyPlus model](docs/screenshot.png)
+
+*Left: category filters, edge-type toggles, legend. Center: the object
+graph (here the `CRAC system` AirLoopHVAC selected). Right: detail panel —
+type, fields, references in/out, and shared-node (plumbing) connections.*
+
 ## Why
 
 Reading raw IDF (or clicking through EP-Launch) makes it hard to see how
