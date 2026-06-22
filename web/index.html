@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IDF Graph</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script src="/static/vendor/cytoscape.min.js"></script>
+  <script src="/static/vendor/layout-base.js"></script>
+  <script src="/static/vendor/cose-base.js"></script>
+  <script src="/static/vendor/cytoscape-fcose.js"></script>
+</head>
+<body>
+  <aside id="sidebar">
+    <header>
+      <h1>IDF&nbsp;Graph</h1>
+      <div id="fileinfo" class="muted"></div>
+      <div id="versioninfo" class="muted"></div>
+      <button id="changemodel" class="ghost" style="margin-top:8px">Change / upload model ▸</button>
+    </header>
+
+    <div class="search-wrap">
+      <input id="search" type="text" placeholder="Search nodes by name / type…" autocomplete="off" />
+      <div id="searchresults"></div>
+    </div>
+
+    <section class="controls">
+      <div class="leg-sub">Edge types (toggle to slim)</div>
+      <label class="switch">
+        <input type="checkbox" id="refs" checked />
+        <span class="leg-edge ref"></span><span>References</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" id="plumbing" checked />
+        <span class="leg-edge node"></span><span>Plumbing (shared node)</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" id="hideiso" />
+        <span>Hide isolated nodes (no visible edge)</span>
+      </label>
+      <div class="btnrow">
+        <button id="apply">Apply &amp; Re-layout</button>
+        <button id="fit" class="ghost">Fit</button>
+      </div>
+    </section>
+
+    <section id="catlist">
+      <h2>Categories <span class="muted" style="text-transform:none;letter-spacing:0">(shape = type)</span></h2>
+      <div id="cats"></div>
+    </section>
+
+    <section id="legend">
+      <h2>Legend</h2>
+      <div class="leg-group">
+        <div class="leg-sub">Links</div>
+        <div class="leg-row"><span class="leg-edge ref"></span><span>Reference — a field points to the other object's <b>Name</b></span></div>
+        <div class="leg-row"><span class="leg-edge node"></span><span>Plumbing — two objects share a system node (outlet ↔ inlet)</span></div>
+      </div>
+      <div class="leg-group">
+        <div class="leg-sub muted" style="text-transform:none;letter-spacing:0">
+          Every node is a real IDF object. Hover or click a node to see its name.
+        </div>
+      </div>
+    </section>
+
+    <section id="stats" class="muted"></section>
+    <footer class="muted">click a node → details · drag to pan · scroll to zoom</footer>
+  </aside>
+
+  <main id="cy"></main>
+
+  <section id="panel" class="hidden">
+    <button id="panelclose" aria-label="close">×</button>
+    <div id="panelbody"></div>
+  </section>
+
+  <div id="toast" class="hidden"></div>
+
+  <div id="picker" class="hidden">
+    <div class="picker-card">
+      <button id="pickerclose" class="ghost hidden" style="position:absolute;top:14px;right:16px;flex:none">Cancel</button>
+      <h2>Open an EnergyPlus IDF</h2>
+      <div id="dropzone">
+        <input type="file" id="fileinput" accept=".idf" hidden />
+        <div class="dz-icon">⬆</div>
+        <p>Drag an <b>.idf</b> file here, or <button id="browsebtn" class="link">browse…</button></p>
+        <p class="muted" id="dzhint">parses locally on the server, nothing uploaded externally</p>
+      </div>
+      <div class="picker-or"><span>or pick a local example</span></div>
+      <div id="examplelist" class="muted">loading…</div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
