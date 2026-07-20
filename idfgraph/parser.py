@@ -152,11 +152,15 @@ def parse_idf(text: str) -> list[IDFObject]:
     for lineno, raw_line in enumerate(lines, start=1):
         code, comment = _strip_comment(raw_line)
 
-        # Track raw text for the current statement.
-        if not cur_tokens and not pending and not code.strip():
+        # Track raw text for the current statement. `pending` can hold pure
+        # column-alignment whitespace (the padding before a trailing '!-
+        # Label' comment, left over after the char-walk below consumes a
+        # terminator mid-line) — check .strip() here, not just truthiness,
+        # or a stale `pending` freezes cur_start for every object after.
+        if not cur_tokens and not pending.strip() and not code.strip():
             # blank / comment-only line outside any object: ignore for raw
             continue
-        if not cur_tokens and not pending:
+        if not cur_tokens and not pending.strip():
             cur_start = lineno
         cur_raw.append(raw_line)
 

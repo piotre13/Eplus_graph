@@ -7,7 +7,6 @@ The matching Energy+.idd is auto-discovered from the file's Version.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Optional
 
@@ -15,105 +14,31 @@ from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Body
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .parser import (parse_idf, IDFObject, normalize_key, _is_number,
-                     extract_version, version_major_minor)
-from .graphbuild import build_graph, IDFGraph
-from .categories import (CATEGORY_ORDER, DEFAULT_HIDDEN, CATEGORY_COLORS,
-                         CATEGORY_SHAPES)
-from .idd import load_idd, discover_idd, IDDInfo
-
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
+from .categories import CATEGORY_ORDER, DEFAULT_HIDDEN
+from .model import Model
 
 
-class AppState:
-    def __init__(self):
-        self.loaded: bool = False
-        self.filename: str = ""
-        self.version: Optional[str] = None
-        self.idd_path: Optional[str] = None
-        self.objects: list[IDFObject] = []
-        self.graph: Optional[IDFGraph] = None
-        self.idd: Optional[IDDInfo] = None
-        self._reset_lookups()
-
-    def _reset_lookups(self):
-        self.by_index: dict[int, IDFObject] = {}
-        self.id_to_index: dict[str, int] = {}
-        self.ref_out: dict[str, list[tuple[str, str]]] = {}
-        self.ref_in: dict[str, list[tuple[str, str]]] = {}
-        # plumbing: obj id -> list of (shared value, [other obj ids])
-        self.obj_groups: dict[str, list[tuple[str, list[str]]]] = {}
-        self.node_label: dict[str, str] = {}
-
-    def load_text(self, text: str, filename: str,
-                  idd_path: Optional[str] = None):
-        self.objects = parse_idf(text)
-        self.filename = filename
-        self.version = extract_version(self.objects)
-        mm = version_major_minor(self.version)
-        # Explicit IDD wins; otherwise auto-discover by version.
-        self.idd_path = idd_path or discover_idd(mm)
-        self.idd = load_idd(self.idd_path) if self.idd_path else None
-        self.graph = build_graph(self.objects, idd=self.idd)
-
-        self._reset_lookups()
-        self.by_index = {o.index: o for o in self.objects}
-        self.id_to_index = {o.id: o.index for o in self.objects}
-        for n in self.graph.nodes:
-            self.node_label[n.id] = n.label
-        for e in self.graph.edges:
-            if e.kind == "ref":
-                self.ref_out.setdefault(e.source, []).append((e.target, e.label))
-                self.ref_in.setdefault(e.target, []).append((e.source, e.label))
-        for value, members in self.graph.shared_groups:
-            for m in members:
-                others = [x for x in members if x != m]
-                self.obj_groups.setdefault(m, []).append((value, others))
-        self.loaded = True
-
-    def load_path(self, path: str, idd_path: Optional[str] = None):
-        with open(path, "r", errors="replace") as fh:
-            text = fh.read()
-        self.load_text(text, os.path.basename(path), idd_path)
+def _find_dir(name: str) -> Path:
+    """Prefer a package-bundled copy (installed wheel: idfgraph/<name>);
+    fall back to the repo-checkout layout (sibling of idfgraph/, dev /
+    editable install) — both are populated by pyproject.toml's force-include."""
+    here = Path(__file__).resolve().parent
+    bundled = here / name
+    return bundled if bundled.is_dir() else here.parent / name
 
 
-STATE = AppState()
+WEB_DIR = _find_dir("web")
+EXAMPLES_DIR = _find_dir("examples")
+
+
+STATE = Model()
 
 
 def _meta_dict() -> dict:
-    if not STATE.loaded:
-        return {"loaded": False, "examples_dir": str(EXAMPLES_DIR)}
-    g = STATE.graph
-    cats = [
-        {
-            "name": c,
-            "count": g.category_counts.get(c, 0),
-            "color": CATEGORY_COLORS.get(c, "#ccc"),
-            "shape": CATEGORY_SHAPES.get(c, "ellipse"),
-            "default_hidden": c in DEFAULT_HIDDEN,
-        }
-        for c in CATEGORY_ORDER
-        if c != "Connection" and g.category_counts.get(c, 0) > 0
-    ]
-    return {
-        "loaded": True,
-        "filename": STATE.filename,
-        "version": STATE.version,
-        "object_count": len(STATE.objects),
-        "node_count": len(g.nodes),
-        "edge_count": len(g.edges),
-        "categories": cats,
-        "idd": {
-            "loaded": bool(STATE.idd and STATE.idd.loaded),
-            "path": STATE.idd_path,
-            "mode": "schema (precise)" if (STATE.idd and STATE.idd.loaded)
-                    else "heuristic",
-        },
-        "suppressed_hubs": [
-            {"value": v, "degree": d} for v, d in g.suppressed_hubs
-        ],
-    }
+    ov = STATE.overview()
+    if not ov["loaded"]:
+        ov["examples_dir"] = str(EXAMPLES_DIR)
+    return ov
 
 
 def _list_examples() -> list[dict]:
@@ -200,62 +125,10 @@ def create_app(idf_path: Optional[str] = None,
     @app.get("/api/object/{index}")
     def object_detail(index: int):
         _require_loaded()
-        o = STATE.by_index.get(index)
-        if o is None:
+        detail = STATE.get_object(index)
+        if detail is None:
             raise HTTPException(404, "object not found")
-        oid = o.id
-        rows = []
-        for pos, f in enumerate(o.fields):
-            v = f.value.strip()
-            ref_index = None
-            if v and not _is_number(v):
-                for tgt_id, lbl in STATE.ref_out.get(oid, []):
-                    if normalize_key(lbl) == normalize_key(v):
-                        ref_index = STATE.id_to_index.get(tgt_id)
-                        break
-            rows.append({
-                "label": f.label or f"Field {pos + 1}",
-                "value": f.value,
-                "ref_index": ref_index,
-            })
-
-        def ref_list(pairs):
-            seen = set()
-            out = []
-            for tid, lbl in pairs:
-                ti = STATE.id_to_index.get(tid)
-                if ti is None or ti in seen:
-                    continue
-                seen.add(ti)
-                out.append({"index": ti, "label": STATE.node_label.get(tid, ""),
-                            "via": lbl, "type": STATE.by_index[ti].obj_type})
-            return out
-
-        plumbing = []
-        for value, others in STATE.obj_groups.get(oid, []):
-            neigh = []
-            for m in others:
-                mi = STATE.id_to_index.get(m)
-                if mi is not None:
-                    neigh.append({"index": mi,
-                                  "label": STATE.node_label.get(m, ""),
-                                  "type": STATE.by_index[mi].obj_type})
-            if neigh:
-                plumbing.append({"name": value, "neighbors": neigh})
-
-        return {
-            "index": o.index,
-            "type": o.obj_type,
-            "name": o.display_label,
-            "category": o.category,
-            "start_line": o.start_line,
-            "end_line": o.end_line,
-            "fields": rows,
-            "raw_text": o.raw_text,
-            "references_out": ref_list(STATE.ref_out.get(oid, [])),
-            "references_in": ref_list(STATE.ref_in.get(oid, [])),
-            "plumbing": plumbing,
-        }
+        return detail
 
     return app
 

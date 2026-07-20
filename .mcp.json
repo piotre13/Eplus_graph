@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "idf": {
+      "command": "idfgraph-mcp"
+    }
+  }
+}

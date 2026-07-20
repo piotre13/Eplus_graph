@@ -4,36 +4,51 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Interactive web viewer for **EnergyPlus IDF** files. Each IDF object becomes a graph node; edges are the connections between objects. A FastAPI backend parses the IDF and serves JSON; a vanilla-JS frontend renders it with Cytoscape.js. Read-only.
+Two front ends over one shared **EnergyPlus IDF** parser: an interactive web viewer (FastAPI + vanilla-JS/Cytoscape.js, read-only) and an MCP server (`idfgraph-mcp`, stdio) exposing `idf_*` tools so an agent can read, validate, and edit IDF files without opening the raw text. Each IDF object becomes a graph node; edges are the connections between objects.
 
 ## Commands
 
 ```bash
-# Setup (Python 3, no build system — plain venv + requirements)
+# Setup (Python 3, hatchling-backed pyproject.toml)
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt      # web viewer only
+pip install -e .                     # adds the `idfgraph` and `idfgraph-mcp` entry points
 
-# Run (server + auto-opens browser at http://127.0.0.1:8000)
+# Web viewer (auto-opens browser at http://127.0.0.1:8000)
 python -m idfgraph                                   # no file — pick/upload in UI
 python -m idfgraph examples/PCMA_1_0_new_control.idf # preload a file
 python -m idfgraph --idd idd/26.1.idd --no-browser --port 8000 --host 127.0.0.1
+
+# MCP server (stdio; a real MCP client drives it, not a terminal)
+idfgraph-mcp
 ```
 
-No tests, no linter, no `setup.py`/`pyproject.toml`, no Makefile. The package runs via `python -m idfgraph` only. Frontend has **no build step** — edit `web/*.js`/`*.css` directly; they're served verbatim under `/static`.
+No tests, no linter, no Makefile. Frontend has **no build step** — edit `web/*.js`/`*.css` directly; they're served verbatim under `/static`.
 
 ## Architecture: the pipeline
 
-The whole app is one data pipeline, IDF text → browser. Touching graph behavior means tracing it end to end:
+One data pipeline, IDF text → two front ends. Touching graph/query/write behavior means tracing it end to end:
 
 ```
-parser.parse_idf      IDF text → list[IDFObject]  (order-preserving, round-trippable)
-categories.categorize  obj_type → category        (first-match-wins, drives color/filter)
-graphbuild.build_graph objects → IDFGraph         (nodes + the TWO edge layers)
-server.AppState         graph → precomputed lookups for the detail panel
-server (FastAPI)        lookups → JSON over /api/*
-web/app.js              JSON → Cytoscape graph + detail panel
+parser.parse_idf       IDF text → list[IDFObject]   (order-preserving, round-trippable)
+categories.categorize   obj_type → category          (first-match-wins, drives color/filter)
+graphbuild.build_graph  objects → IDFGraph            (nodes + the TWO edge layers)
+idd.py                  optional Energy+.idd → IDDInfo (hybrid edges + full-schema FieldSpecs)
+model.Model              graph + schema → precomputed lookups + query methods
+                          (search, get_object, trace, resolve; get_object replaces the
+                          old inline object_detail lookup)
+        │
+        ├── cache.ModelCache    path → Model, mtime-invalidated, many files at once (MCP)
+        ├── validate.py         field/object checks against the IDD schema
+        ├── writer.py           splice-by-line-range edits, name-addressed, compact diffs
+        ├── formats.py          compact-text renderers for MCP tool output
+        │
+        ├── server.py (FastAPI)   JSON over /api/* → web/app.js → Cytoscape graph + detail panel
+        └── mcp_server.py (MCP)   idf_* tools over ModelCache + writer, stdio transport
 ```
+
+`server.py` holds one global `STATE = Model()` (unchanged single-model behavior). `mcp_server.py` holds one `ModelCache` so many IDF files across a repo can be open at once — each tool call does `cache.get(path)` (re-parses only if the file's mtime changed) instead of a separate "load" step.
 
 ### Two edge layers (the core idea — see `graphbuild.py`)
 
@@ -45,28 +60,37 @@ web/app.js              JSON → Cytoscape graph + detail panel
 `build_graph` has two code paths gated by `use_idd`. **Any change to edge/name detection must handle BOTH.**
 
 - **Heuristic** (default, works on any EnergyPlus version, no schema): name = object's first field; filtered by `_ENUM_STOPLIST` and `_UNNAMED_TYPE_PREFIXES` to suppress false positives (enum keywords, objects whose first field is data not a name). Any name match counts as a ref edge.
-- **IDD/schema mode** (`--idd` or auto-discovered): `idd.py` reads `Energy+.idd` for, per object type, the name-defining field (`\reference`) and reference fields (`\object-list`). Precise: only declared reference fields make ref edges; the schema's name field defines names. The stoplists are bypassed.
+- **IDD/schema mode** (`--idd`, auto-discovered, or auto-fetched for MCP): `idd.py` reads `Energy+.idd` for, per object type, the name-defining field (`\reference`), reference fields (`\object-list`), and — beyond what `build_graph` needs — full per-field `FieldSpec`s (type, min/max, choices, required, `\min-fields`, `\reference-class-name` type-keyword lists) that `validate.py` checks against. Precise: only declared reference fields make ref edges; the schema's name field defines names. The stoplists are bypassed.
 
-IDD auto-discovery (`idd.discover_idd`) keys off the IDF's `Version` object: `$EPLUS_IDD` env override → project `./idd/<version>*.idd` → installed EnergyPlus dirs (mac/linux/win). Falls back to heuristic if none found. `/api/meta` reports which mode is live (`schema (precise)` vs `heuristic`).
+IDD resolution keys off the IDF's `Version` object. Web viewer (`idd.discover_idd`, local only): `$EPLUS_IDD` env override → project `./idd/<version>*.idd` → installed EnergyPlus dirs (mac/linux/win) → heuristic fallback. MCP path (`cache.ensure_idd`) additionally **downloads** the matching IDD from EnergyPlus's GitHub repo on a local miss (cached to `idd/<version>.idd`), then falls back to the nearest local version, then heuristic. `$IDFGRAPH_FETCH_IDD=0` disables the network fetch. `/api/meta` / `idf_overview` report which mode is live (`schema (precise)` vs `heuristic`).
 
-### Server state model — single global, single model
+### Validation and writes (MCP only — web viewer stays read-only)
 
-`server.STATE` is **one global mutable `AppState`**. Loading a model (CLI preload, `/api/load_example`, `/api/upload`) replaces the entire state and rebuilds all lookups. There is no per-session/per-user isolation and no concurrency safety — fine for the intended local single-user tool, but don't assume otherwise. `load_text` precomputes `ref_in`/`ref_out`/`obj_groups`/`node_label` so `/api/object/{index}` is a cheap dict lookup, not a recompute.
+- **`validate.py`**: `validate_field`/`validate_object` check a value/object against its `FieldSpec`(s). No IDD, or a type/field outside the schema's knowledge, returns a single `"unvalidated (...)"` note — **advisory, not blocking**. Everything the schema *can* speak to (bad range, bad enum, dangling `\object-list` ref, missing required field, duplicate name) blocks.
+- **`writer.py`**: every write re-locates its target by uid (`type::name`) via the live `Model`, never a remembered line number. `apply_ops` is the single core (`set_field`/`add_object`/`delete_object` are one-op wrappers around it): stages all ops against local copies of the addressing indices (so a later op can reference an object an earlier op in the same batch renamed/added), then applies real-object edits/deletes as line-range splices **bottom-to-top** (so line numbers computed for one op are never invalidated by another op above it), and appends new objects once at the end. One write, one re-parse, one diff — only the touched region's lines change; the rest of the file is byte-identical.
+- **Line numbers matter now**: `parser.py`'s `start_line`/`end_line` used to be display-only metadata; `writer.py` splices by them. `pending`/blank-line checks there use `.strip()`, not bare truthiness — a stale non-empty-but-whitespace `pending` silently freezes `cur_start` for every later object (this was a real, previously-dormant bug; keep that `.strip()` guard if touching that loop).
 
 ### API surface (consumed by `web/app.js`)
 
-`GET /` (index.html) · `GET /api/meta` (categories, counts, idd mode) · `GET /api/examples` · `POST /api/load_example` · `POST /api/upload` · `GET /api/graph?categories=&plumbing=&refs=` (category-filtered nodes+edges) · `GET /api/object/{index}` (detail panel).
+`GET /` (index.html) · `GET /api/meta` (categories, counts, idd mode) · `GET /api/examples` · `POST /api/load_example` · `POST /api/upload` · `GET /api/graph?categories=&plumbing=&refs=` (category-filtered nodes+edges) · `GET /api/object/{index}` (detail panel, now a thin wrapper over `Model.get_object`).
+
+### MCP tool surface (consumed by agents, see README for the full table)
+
+`idf_overview` · `idf_search` · `idf_list` · `idf_get_object` · `idf_trace` · `idf_object_schema` · `idf_validate` · `idf_set_field` · `idf_add_object` · `idf_delete_object` · `idf_edit`. Addressing is name-first (`"Type::Name"`); numeric `#index` is a volatile fallback since indices are reassigned on every re-parse. Compact text by default, `format="json"` opt-in.
 
 ## Conventions & gotchas
 
-- **Node id format**: `f"{obj_type}#{index}"` (`IDFObject.id`). `index` is stable file order and is the key used by `/api/object/{index}`. Don't reorder objects.
-- **EnergyPlus name matching is case-insensitive** — always compare via `parser.normalize_key` (strip + lower). Existing code relies on this everywhere.
-- **Numeric first fields are values, not names** (`_is_number`): e.g. `Version`, `Timestep`. `display_label` falls back to the type for these.
+- **Node id format**: `f"{obj_type}#{index}"` (`IDFObject.id`). `index` is stable *within one parse* (file order) and is the key used by `/api/object/{index}` and `Model.by_index`. It is **not** stable across writes — a delete/add re-parses the whole file and reassigns every index. Prefer `uid` (`type::normalized-name`) for anything that outlives one call.
+- **EnergyPlus name matching is case-insensitive** — always compare via `parser.normalize_key` (strip + lower). Existing code relies on this everywhere, including `Model.name_to_index`/`uid_to_index`.
+- **Numeric first fields are values, not names** (`_is_number`): e.g. `Version`, `Timestep`. `display_label` falls back to the type for these. Confirmed for the bundled 26.1 IDD: `idd.name_field` is index 0 for all 533 types, so `display_label` (a pure heuristic, IDD-unaware property on `IDFObject`) matching the schema's real name field is not a coincidence to preserve carelessly if that ever stops holding.
 - **Field labels** come from DesignBuilder's trailing `!- Label` comments, captured by the parser. The parser is intentionally lenient (handles partial tokens across lines, missing trailing `;`).
 - **Categories** (`categories.py`): rules are first-match-wins on lowercased `obj_type`. `DEFAULT_HIDDEN = ["Geometry", "Output"]` because geometry dominates node count (thousands of surfaces) and buries real connectivity. Adding an object family = add a rule + a color + a shape (three dicts must stay in sync).
-- **Read-only by design**, but `IDFObject.to_idf()` round-trips a block — an edit/save mode can be added without reworking the parser.
+- **Web viewer is read-only by design**; `IDFObject.to_idf()` round-trips a block and is what `writer.py` builds on for the MCP write tools. `to_idf()` normalizes spacing/labels for the block it rewrites — mid-block formatting oddities in an *edited* object aren't preserved, but everything outside that object's line range is untouched.
 - **Path traversal**: `/api/load_example` deliberately reduces the name to `Path(name).name` before joining `EXAMPLES_DIR`. Keep that guard.
+- **`\reference` vs `\reference-class-name`** in IDD parsing (`idd.py`): the former defines an object's *instance* name (`idd.reference_lists`); the latter registers the object's *type* as a member of a list (`idd.class_reference_lists`) — e.g. `Branch`'s "Component Object Type" field points at `validBranchEquipmentTypes`, whose valid values are type keywords like `Fan:VariableVolume`, not instance names. `validate.py`'s `_resolves_reference` checks both.
+- **`WEB_DIR`/`EXAMPLES_DIR`/`PROJECT_IDD_DIR`** each try a package-bundled path first (`idfgraph/web`, etc. — populated by `pyproject.toml`'s `force-include` for a real wheel install), falling back to the repo-checkout sibling-of-`idfgraph/` layout (dev / editable install). Both must keep working.
 - Frontend libs (`web/vendor/`: cytoscape + fcose layout) are **vendored for offline use** — not from a package manager. `fcose` layout falls back to built-in `cose` if the extension fails to register.
+- `idfgraph/__pycache__/*.pyc` is `.gitignore`d — don't re-add compiled bytecode to git.
 
 ## MCP knowledge graph
 
