@@ -82,55 +82,75 @@ class IDDInfo:
 
 
 def load_idd(path: str) -> IDDInfo:
-    """Parse an Energy+.idd into IDDInfo (best-effort)."""
+    """Parse an Energy+.idd into IDDInfo (best-effort).
+
+    Line-based state machine. The IDD layout is:
+        ObjectType,                 <- object class, at column 0
+            \\memo ...               <- class metadata (indented, '\\'-prefixed)
+          A1 , \\field Name          <- field marker, then inline metadata
+              \\reference SomeList    <- this field defines a referenceable name
+          A2 ; \\field Other
+              \\object-list SomeList  <- this field points at a referenced object
+
+    Note the terminator (',' / ';') comes BEFORE the inline metadata, and the
+    object's LAST field ends with ';'. Splitting the file on ';' therefore
+    cuts through field definitions, so we walk lines instead: object-class
+    lines start at column 0 (no leading whitespace, not '\\'-prefixed); field
+    markers (A1, N2, ...) are indented.
+    """
     info = IDDInfo()
     with open(path, "r", errors="replace") as fh:
         text = fh.read()
 
-    # Strip comments (IDD comments also start with '!').
-    cleaned_lines = []
-    for line in text.splitlines():
-        idx = line.find("!")
-        cleaned_lines.append(line if idx == -1 else line[:idx])
-    body = "\n".join(cleaned_lines)
+    key: str | None = None
+    ref_idx: set[int] = set()
+    name_idx: int | None = None
+    field_counter = -1
 
-    # IDD objects are separated by ';'. Each starts with the object type,
-    # then alternating field markers (A1, N1, ...) and metadata lines like
-    # "\field", "\object-list", "\reference".
-    for chunk in body.split(";"):
-        chunk = chunk.strip()
-        if not chunk:
-            continue
-        # First token before the first comma is the object type.
-        head, _, rest = chunk.partition(",")
-        obj_type = head.strip().split("\\")[0].strip()
-        if not obj_type:
-            continue
-        key = obj_type.lower()
-
-        ref_idx: set[int] = set()
-        name_idx: int | None = None
-        field_counter = -1
-        # Walk lines; field markers look like "A1 ,", "N2 ;" optionally
-        # followed by inline metadata. Metadata lines start with '\'.
-        for line in rest.splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            # A field marker begins a new field.
-            token = s.split(",")[0].split(";")[0].strip()
-            if token and (token[0] in "AN") and token[1:].split()[0:1] and _is_field_marker(token):
-                field_counter += 1
-            low = s.lower()
-            if "\\reference" in low and field_counter >= 0 and name_idx is None:
-                name_idx = field_counter
-            if "\\object-list" in low and field_counter >= 0:
-                ref_idx.add(field_counter)
-
+    def flush():
+        if key is None:
+            return
         if ref_idx:
-            info.ref_fields[key] = ref_idx
+            info.ref_fields[key] = set(ref_idx)
         if name_idx is not None:
             info.name_field[key] = name_idx
+
+    for raw in text.splitlines():
+        # Strip inline '!' comments (IDD comments start with '!').
+        i = raw.find("!")
+        line = raw if i == -1 else raw[:i]
+        s = line.strip()
+        if not s:
+            continue
+
+        # Object-class line: column 0, not metadata, type token ends with ','.
+        if not line[:1].isspace() and not s.startswith("\\") and "," in s:
+            head = s.split(",")[0].strip()
+            if head and all(c.isalnum() or c == ":" for c in head):
+                flush()
+                key = head.lower()
+                ref_idx = set()
+                name_idx = None
+                field_counter = -1
+                continue
+
+        if key is None:
+            continue
+
+        # Field marker (A1, N2, ...) begins a new field.
+        token = s.split(",")[0].split(";")[0].strip()
+        if _is_field_marker(token):
+            field_counter += 1
+
+        low = s.lower()
+        # '\reference' (not '\reference-class-name') marks a name-defining field.
+        if low.startswith("\\reference") and not low.startswith(
+                "\\reference-class-name") and field_counter >= 0 and name_idx is None:
+            name_idx = field_counter
+        if low.startswith("\\object-list") and field_counter >= 0:
+            ref_idx.add(field_counter)
+
+    flush()
     return info
 
 

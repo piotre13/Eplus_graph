@@ -1,0 +1,24 @@
+{
+  "workflows": {
+    "EnergyPlus-26.1.0 IP": {
+      "files": {
+        "1ZoneDataCenterCRAC_wApproachTemp.idf": {
+          "config": {
+            "weather": "/Users/pietrorandomazzarino/Downloads/PCMA_1_0_control_2022 1/resources/SanBenignoCanavese_2022.epw"
+          },
+          "result": {
+            "Errors": 0,
+            "Warnings": 1806,
+            "Runtime [s]": 0.54,
+            "Version": "26.1"
+          }
+        },
+        "1zoneDataCenter_default.idf": {
+          "config": {
+            "weather": "/Users/pietrorandomazzarino/Downloads/PCMA_1_0_control_2022 1/resources/SanBenignoCanavese_2022.epw"
+          }
+        }
+      }
+    }
+  }
+}
