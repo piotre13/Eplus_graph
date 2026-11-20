@@ -87,6 +87,21 @@ python -m idfgraph examples/PCMA_1_0_new_control.idf --idd idd/26.1.idd --no-bro
 | `--idd PATH` | force a specific `Energy+.idd` (precise edges) |
 | `--no-browser` | don't auto-open the browser |
 
+### 3D view
+
+The **3D** tab draws the building envelope from `BuildingSurface:Detailed`,
+`FenestrationSurface:Detailed`, and `Shading:Site:Detailed` /
+`Shading:Building:Detailed`.
+
+- **Colour** by zone or by surface type, with a legend.
+- **Click a surface** to open its details in the same panel as the graph.
+
+Limitations:
+- Simplified objects are not drawn (e.g. `Wall:Exterior`,
+  `Shading:Zone:Detailed`), and curved surfaces are skipped.
+- Windows are overlaid on walls; walls are not cut.
+- Building North Axis is ignored (only zone origin and Relative North apply).
+
 ### MCP tools (for coding agents)
 
 Register with Claude Code:

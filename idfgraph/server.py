@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .categories import CATEGORY_ORDER, DEFAULT_HIDDEN
+from .geometry import build_geometry
 from .model import Model
 
 
@@ -129,6 +130,11 @@ def create_app(idf_path: Optional[str] = None,
         if detail is None:
             raise HTTPException(404, "object not found")
         return detail
+
+    @app.get("/api/geometry")
+    def geometry():
+        _require_loaded()
+        return build_geometry(STATE.objects)
 
     return app
 

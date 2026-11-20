@@ -67,7 +67,17 @@
     <footer class="muted">click a node → details · drag to pan · scroll to zoom</footer>
   </aside>
 
+  <div id="viewtabs">
+    <button data-view="graph" class="active">Graph</button>
+    <button data-view="geo">3D</button>
+  </div>
   <main id="cy"></main>
+  <div id="geo" class="hidden">
+    <div id="geoctl">
+      <label class="muted">Colour by <select id="geocolor"><option value="zone">Zone</option><option value="type">Surface type</option></select></label>
+      <div id="geolegend"></div>
+    </div>
+  </div>
 
   <section id="panel" class="hidden">
     <button id="panelclose" aria-label="close">×</button>
@@ -91,6 +101,9 @@
     </div>
   </div>
 
+  <script src="/static/vendor/three.min.js"></script>
+  <script src="/static/vendor/OrbitControls.js"></script>
+  <script src="/static/geo.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

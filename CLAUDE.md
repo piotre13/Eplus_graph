@@ -43,6 +43,7 @@ model.Model              graph + schema → precomputed lookups + query methods
         ├── validate.py         field/object checks against the IDD schema
         ├── writer.py           splice-by-line-range edits, name-addressed, compact diffs
         ├── formats.py          compact-text renderers for MCP tool output
+        ├── geometry.py         BuildingSurface/Fenestration/Shading → verts + tris (3D tab)
         │
         ├── server.py (FastAPI)   JSON over /api/* → web/app.js → Cytoscape graph + detail panel
         └── mcp_server.py (MCP)   idf_* tools over ModelCache + writer, stdio transport
@@ -72,7 +73,7 @@ IDD resolution keys off the IDF's `Version` object. Web viewer (`idd.discover_id
 
 ### API surface (consumed by `web/app.js`)
 
-`GET /` (index.html) · `GET /api/meta` (categories, counts, idd mode) · `GET /api/examples` · `POST /api/load_example` · `POST /api/upload` · `GET /api/graph?categories=&plumbing=&refs=` (category-filtered nodes+edges) · `GET /api/object/{index}` (detail panel, now a thin wrapper over `Model.get_object`).
+`GET /` (index.html) · `GET /api/meta` (categories, counts, idd mode) · `GET /api/examples` · `POST /api/load_example` · `POST /api/upload` · `GET /api/graph?categories=&plumbing=&refs=` (category-filtered nodes+edges) · `GET /api/object/{index}` (detail panel, now a thin wrapper over `Model.get_object`) · `GET /api/geometry` (surfaces for the 3D tab, `web/geo.js`).
 
 ### MCP tool surface (consumed by agents, see README for the full table)
 
@@ -89,6 +90,7 @@ IDD resolution keys off the IDF's `Version` object. Web viewer (`idd.discover_id
 - **Path traversal**: `/api/load_example` deliberately reduces the name to `Path(name).name` before joining `EXAMPLES_DIR`. Keep that guard.
 - **`\reference` vs `\reference-class-name`** in IDD parsing (`idd.py`): the former defines an object's *instance* name (`idd.reference_lists`); the latter registers the object's *type* as a member of a list (`idd.class_reference_lists`) — e.g. `Branch`'s "Component Object Type" field points at `validBranchEquipmentTypes`, whose valid values are type keywords like `Fan:VariableVolume`, not instance names. `validate.py`'s `_resolves_reference` checks both.
 - **`WEB_DIR`/`EXAMPLES_DIR`/`PROJECT_IDD_DIR`** each try a package-bundled path first (`idfgraph/web`, etc. — populated by `pyproject.toml`'s `force-include` for a real wheel install), falling back to the repo-checkout sibling-of-`idfgraph/` layout (dev / editable install). Both must keep working.
+- **Surface vertex-count index differs across EnergyPlus versions**: newer versions added a `Space Name` field, shifting the vertex start. Detection lives in `geometry.vertex_start`: candidates `(9, 10)` for surfaces/fenestration, `2` for shading. Relative coords = zone origin + clockwise Relative North only (Building North Axis ignored).
 - Frontend libs (`web/vendor/`: cytoscape + fcose layout) are **vendored for offline use** — not from a package manager. `fcose` layout falls back to built-in `cose` if the extension fails to register.
 - `idfgraph/__pycache__/*.pyc` is `.gitignore`d — don't re-add compiled bytecode to git.
 

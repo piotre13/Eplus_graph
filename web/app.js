@@ -23,6 +23,13 @@ function toast(msg, ms = 2600) {
 async function init() {
   el("apply").addEventListener("click", loadGraph);
   el("fit").addEventListener("click", () => state.cy && state.cy.fit(null, 40));
+  document.querySelectorAll("#viewtabs button").forEach((b) => b.addEventListener("click", () => {
+    const geo = b.dataset.view === "geo";
+    document.querySelectorAll("#viewtabs button").forEach((x) => x.classList.toggle("active", x === b));
+    el("cy").classList.toggle("hidden", geo);
+    el("geo").classList.toggle("hidden", !geo);
+    if (geo) Geo.show(); else { Geo.hide(); state.cy && state.cy.resize(); }
+  }));
   el("panelclose").addEventListener("click", () => el("panel").classList.add("hidden"));
   // Edge-type toggles: instant client-side filter, no re-layout.
   ["refs", "plumbing", "hideiso"].forEach((id) =>
@@ -132,6 +139,7 @@ async function loadModel(meta, label) {
   // Switch to the graph view first, then render (so a slow/large layout
   // never leaves the picker stuck on "loading").
   closePicker();
+  Geo.invalidate();
   toast(`rendering ${label} …`, 60000);
   try {
     applyMeta(meta);
